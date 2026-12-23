@@ -25,6 +25,10 @@ import {
 	type ServerMessage,
 	type SessionInfo,
 } from "@superset/pty-daemon/protocol";
+import {
+	isWindowsPipePath,
+	windowsPipePath,
+} from "@superset/pty-daemon/ipc-path";
 import { probeTrustdHealthy } from "@superset/pty-daemon/trustd-probe";
 import semver from "semver";
 import { DaemonClient } from "../terminal/DaemonClient/index.ts";
@@ -189,6 +193,8 @@ export function ptyDaemonSocketPath(
 			? organizationId
 			: `${organizationId}:${path.resolve(home)}`;
 	const shortId = createHash("sha256").update(key).digest("hex").slice(0, 12);
+	// Windows: a named pipe with the same name (same hash ⇒ same adoption key).
+	if (process.platform === "win32") return windowsPipePath(`superset-ptyd-${shortId}`);
 	return path.join(os.tmpdir(), `superset-ptyd-${shortId}.sock`);
 }
 
@@ -294,7 +300,10 @@ export class DaemonSupervisor {
 		await terminateProcessTreeAndGroups(instance.pid, "SIGTERM");
 		removePtyDaemonManifest(organizationId);
 		try {
-			if (fs.existsSync(instance.socketPath)) {
+			if (
+				!isWindowsPipePath(instance.socketPath) &&
+				fs.existsSync(instance.socketPath)
+			) {
 				fs.unlinkSync(instance.socketPath);
 			}
 		} catch {
@@ -1462,7 +1471,8 @@ async function waitForSocket(
 ): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		if (fs.existsSync(socketPath)) {
+		// A named pipe is not a file: probe it directly.
+		if (isWindowsPipePath(socketPath) || fs.existsSync(socketPath)) {
 			if (await isSocketConnectable(socketPath, 200)) return true;
 		}
 		await new Promise((r) => setTimeout(r, 50));

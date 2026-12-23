@@ -30,6 +30,7 @@ import {
 	serializeSessions,
 	writeSnapshot,
 } from "../SessionStore/index.ts";
+import { isWindowsPipePath, SUPPORTS_FD_HANDOFF } from "../ipc-path";
 
 export interface ServerOptions {
 	socketPath: string;
@@ -109,6 +110,18 @@ export class Server {
 	}
 
 	async listen(): Promise<void> {
+		if (isWindowsPipePath(this.opts.socketPath)) {
+			// Named pipe: nothing to create or clean up on disk. Access is
+			// limited to the creating user by the pipe's default DACL.
+			await new Promise<void>((resolve, reject) => {
+				this.server.once("error", reject);
+				this.server.listen(this.opts.socketPath, () => {
+					this.server.off("error", reject);
+					resolve();
+				});
+			});
+			return;
+		}
 		const dir = path.dirname(this.opts.socketPath);
 		fs.mkdirSync(dir, { recursive: true });
 		// Stale-socket cleanup: remove any prior socket file at this path.
@@ -223,6 +236,12 @@ export class Server {
 	async prepareUpgrade(): Promise<
 		{ ok: true; successorPid: number } | { ok: false; reason: string }
 	> {
+		if (!SUPPORTS_FD_HANDOFF) {
+			return {
+				ok: false,
+				reason: "fd handoff unsupported on Windows (ConPTY handles are not inheritable fds)",
+			};
+		}
 		const liveSessions = [...this.store.all()].filter((s) => !s.exited);
 		const fdIndexBySessionId = new Map<string, number>();
 
@@ -390,6 +409,7 @@ export class Server {
 			}
 		}
 		await new Promise<void>((resolve) => this.server.close(() => resolve()));
+		if (isWindowsPipePath(this.opts.socketPath)) return;
 		try {
 			fs.unlinkSync(this.opts.socketPath);
 		} catch {

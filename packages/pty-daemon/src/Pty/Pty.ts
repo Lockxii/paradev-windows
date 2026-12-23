@@ -422,7 +422,8 @@ export function spawn({ meta }: SpawnOptions): Pty {
 	try {
 		adapter = new NodePtyAdapter(term, meta);
 		// Validate the private-fd dependency at spawn time, not handoff time.
-		adapter.getMasterFd();
+		// Windows (ConPTY) has no master fd and never hands sessions off.
+		if (process.platform !== "win32") adapter.getMasterFd();
 		return adapter;
 	} catch (err) {
 		// node-pty has already forked and opened the master fd at this point.

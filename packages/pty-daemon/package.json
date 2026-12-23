@@ -12,6 +12,10 @@
 			"types": "./dist-types/protocol/index.d.ts",
 			"default": "./src/protocol/index.ts"
 		},
+		"./ipc-path": {
+			"types": "./dist-types/ipc-path.d.ts",
+			"default": "./src/ipc-path.ts"
+		},
 		"./process-tree": {
 			"types": "./dist-types/process-tree.d.ts",
 			"default": "./src/process-tree.ts"
