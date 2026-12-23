@@ -37,7 +37,11 @@ export function getSupersetShellPaths(supersetHomeDir: string): {
 }
 
 function getShellName(shell: string): string {
-	return path.basename(shell);
+	const name = path.basename(shell);
+	// Windows: `C:\\...\\pwsh.exe` → `pwsh`.
+	return process.platform === "win32"
+		? name.toLowerCase().replace(/\.exe$/, "")
+		: name;
 }
 
 const SHELL_READY_MARKER_SCRIPT = "\\033]133;A\\007";
@@ -163,6 +167,10 @@ export function getShellLaunchArgs(params: ShellLaunchParams): string[] {
 
 	if (shellName === "sh" || shellName === "ksh") {
 		return ["-l"];
+	}
+
+	if (shellName === "pwsh" || shellName === "powershell") {
+		return ["-NoLogo"];
 	}
 
 	return [];

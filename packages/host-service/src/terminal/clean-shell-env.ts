@@ -127,6 +127,16 @@ export function parseEnvOutput(stdout: string): Record<string, string> {
 }
 
 function spawnCleanShellEnv(): Promise<Record<string, string>> {
+	if (process.platform === "win32") {
+		// Windows has no login-shell environment to snapshot: every process,
+		// GUI-launched or not, already inherits the user's full environment
+		// from the registry. Use it as is.
+		const env: Record<string, string> = {};
+		for (const [key, value] of Object.entries(process.env)) {
+			if (typeof value === "string") env[key] = value;
+		}
+		return Promise.resolve(env);
+	}
 	return new Promise((resolve, reject) => {
 		const shell = resolveShellForEnv();
 		const env = buildMinimalEnv();

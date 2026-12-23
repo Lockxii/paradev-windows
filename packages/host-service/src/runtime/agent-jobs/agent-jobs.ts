@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
@@ -115,10 +115,12 @@ export class AgentJobRunner {
 			logPath,
 		};
 
-		const child = spawn("bash", ["-c", input.command], {
+		const [shell, shellArgs] = jobShell(input.command);
+		const child = spawn(shell, shellArgs, {
 			cwd: input.cwd,
 			env: process.env,
 			detached: true,
+			windowsHide: true,
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		meta.pid = child.pid ?? null;
@@ -360,7 +362,31 @@ function padStatus(status: AgentJobStatus): string {
 	return status.padEnd(JOB_LOG_FIELD_WIDTHS.status);
 }
 
+/**
+ * Shell a background job runs under. Windows has no bash by default: run the
+ * command with Windows PowerShell (always present) instead.
+ */
+function jobShell(command: string): [string, string[]] {
+	if (process.platform === "win32") {
+		return [
+			"powershell.exe",
+			["-NoProfile", "-NonInteractive", "-Command", command],
+		];
+	}
+	return ["bash", ["-c", command]];
+}
+
 function signalGroup(pid: number, signal: NodeJS.Signals): void {
+	if (process.platform === "win32") {
+		// No process groups on Windows: end the job's whole tree with taskkill.
+		try {
+			spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+				timeout: 5_000,
+				windowsHide: true,
+			});
+		} catch {}
+		return;
+	}
 	try {
 		process.kill(-pid, signal);
 	} catch {}

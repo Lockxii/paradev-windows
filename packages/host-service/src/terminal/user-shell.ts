@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import os from "node:os";
 
 type ShellEnvSource = Record<string, string | undefined>;
@@ -30,6 +31,23 @@ export function getAccountShell(
 	}
 }
 
+function findOnWindowsPath(
+	exe: string,
+	env: ShellEnvSource,
+): string | null {
+	const pathValue = env.Path ?? env.PATH ?? "";
+	for (const dir of pathValue.split(";")) {
+		if (!dir) continue;
+		const candidate = `${dir.replace(/[\\/]+$/, "")}\\${exe}`;
+		try {
+			if (existsSync(candidate)) return candidate;
+		} catch {
+			// unreadable PATH entry
+		}
+	}
+	return null;
+}
+
 let accountShellForTesting: string | null | undefined;
 
 export function __setAccountShellForTesting(
@@ -52,7 +70,14 @@ export function resolveConfiguredShell(
 	const platform = options.platform ?? process.platform;
 
 	if (platform === "win32") {
-		return normalizeShellPath(env.COMSPEC) ?? "cmd.exe";
+		// Agents and users expect PowerShell on Windows, not cmd.exe. An
+		// explicit SUPERSET_WINDOWS_SHELL wins; then PowerShell 7 if it is on
+		// PATH; then Windows PowerShell, which every Windows install ships.
+		return (
+			normalizeShellPath(env.SUPERSET_WINDOWS_SHELL) ??
+			findOnWindowsPath("pwsh.exe", env) ??
+			"powershell.exe"
+		);
 	}
 
 	const accountShell =

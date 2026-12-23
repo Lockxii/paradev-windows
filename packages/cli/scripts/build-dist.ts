@@ -117,6 +117,15 @@ function nodeDownloadUrl(target: Target): string {
 	return `https://nodejs.org/dist/v${NODE_VERSION}/${nodeArchiveName(target)}.${nodeArchiveExt(target)}`;
 }
 
+/**
+ * Windows: use the system bsdtar (reads .zip, understands `C:\\` paths). Git
+ * Bash's GNU tar, first on PATH in CI, parses `C:` as a remote host.
+ */
+function tarBin(): string {
+	if (process.platform !== "win32") return "tar";
+	return join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+}
+
 async function exec(cmd: string, args: string[], cwd?: string): Promise<void> {
 	return new Promise((res, rej) => {
 		const child = spawn(cmd, args, {
@@ -182,7 +191,7 @@ async function downloadAndExtractNode(
 	if (!existsSync(extractedPath)) {
 		console.log(`[build-dist] extracting Node.js for ${target}`);
 		// bsdtar (tar.exe on Windows, tar on macOS) also reads .zip.
-		await exec("tar", ["-xf", archivePath, "-C", cacheDir]);
+		await exec(tarBin(), ["-xf", archivePath, "-C", cacheDir]);
 	}
 
 	// Windows archives put node.exe at the root, Unix ones under bin/.
@@ -380,7 +389,7 @@ async function fixNativeBinariesForNode(
 	const tmp = join(cacheDir, `bsq-${target}`);
 	rmSync(tmp, { recursive: true, force: true });
 	mkdirSync(tmp, { recursive: true });
-	await exec("tar", ["-xzf", cachedTarball, "-C", tmp]);
+	await exec(tarBin(), ["-xzf", cachedTarball, "-C", tmp]);
 	rmSync(bsqDest, { recursive: true, force: true });
 	mkdirSync(bsqDest, { recursive: true });
 	cpSync(
@@ -530,7 +539,7 @@ async function main(): Promise<void> {
 	console.log(`[build-dist] creating ${tarball}`);
 	// Tar from inside the staging dir so contents extract directly to the
 	// install target (no top-level superset-<target>/ wrapper).
-	await exec("tar", ["-czf", tarball, "-C", stagingRoot, "."]);
+	await exec(tarBin(), ["-czf", tarball, "-C", stagingRoot, "."]);
 
 	console.log(`[build-dist] done: ${tarball}`);
 }
