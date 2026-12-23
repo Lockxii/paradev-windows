@@ -64,6 +64,15 @@ jobs:
           path: packages/cli/dist/superset-win32-x64.tar.gz
           if-no-files-found: warn
 
+      - name: Test du script d'installation
+        shell: pwsh
+        run: |
+          ./packages/cli/scripts/install-windows.ps1 -CiCheck `
+            -Archive packages/cli/dist/superset-win32-x64.tar.gz `
+            -Org 00000000-0000-4000-8000-0000000000aa `
+            -InstallDir "$env:RUNNER_TEMP\paradev-cli"
+          & "$env:RUNNER_TEMP\paradev-cli\bin\paradev.exe" --version
+
       # Build testée → release `windows-natif-latest`, lue par install-windows.ps1.
       - name: Publier la build (release windows-natif-latest)
         if: success() && github.ref == 'refs/heads/windows-natif'
@@ -86,6 +95,8 @@ jobs:
     name: App desktop (win x64)
     runs-on: windows-latest
     timeout-minutes: 75
+    permissions:
+      contents: write
     steps:
       - name: Chemins longs
         run: git config --system core.longpaths true
@@ -151,3 +162,18 @@ jobs:
             apps/desktop/release/*.exe
             apps/desktop/release/*.yml
           if-no-files-found: warn
+
+      - name: Publier l'installateur (release windows-natif-latest)
+        if: success() && github.ref == 'refs/heads/windows-natif'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=windows-natif-latest
+          for i in $(seq 1 30); do gh release view "$TAG" >/dev/null 2>&1 && break; sleep 20; done
+          shopt -s nullglob
+          files=(apps/desktop/release/*.exe)
+          [ ${#files[@]} -gt 0 ] || { echo "::error::aucun installateur"; exit 1; }
+          cp "${files[0]}" Paradev-Setup-win-x64.exe
+          gh release upload "$TAG" --clobber Paradev-Setup-win-x64.exe

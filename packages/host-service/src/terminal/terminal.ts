@@ -134,6 +134,30 @@ interface DaemonPty {
 	): PtyDataDisposer;
 }
 
+/**
+ * Windows: ConPTY reports the shell's pid only once its data pipe connects,
+ * just after `open` returns, so `open-ok` can carry pid 0. Poll the daemon's
+ * session list briefly for the real pid, which foreground-process detection
+ * and port scanning key on.
+ */
+async function waitForConptyPid(
+	daemon: DaemonClient,
+	terminalId: string,
+): Promise<number> {
+	const deadline = Date.now() + 2_000;
+	while (Date.now() < deadline) {
+		await new Promise((r) => setTimeout(r, 50));
+		try {
+			const found = (await daemon.list()).find((s) => s.id === terminalId);
+			if (found && found.pid > 0) return found.pid;
+			if (found && !found.alive) break;
+		} catch {
+			break;
+		}
+	}
+	return 0;
+}
+
 function makeDaemonPty(
 	daemon: DaemonClient,
 	sessionId: string,
@@ -3452,6 +3476,9 @@ async function createTerminalSessionUnlocked({
 				error instanceof Error ? error.message : "Failed to start terminal",
 			transient: unreachable,
 		};
+	}
+	if (!(openResult.pid > 0)) {
+		openResult = { pid: await waitForConptyPid(daemon, terminalId) };
 	}
 	const currentRecord = db.query.terminalSessions
 		.findFirst({ where: eq(terminalSessions.id, terminalId) })

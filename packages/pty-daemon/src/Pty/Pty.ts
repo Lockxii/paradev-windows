@@ -71,7 +71,7 @@ class TreeKiller {
 	private ttyName: string | null = null;
 	private readonly knownPgids = new Set<number>();
 	private killChain: Promise<void> | null = null;
-	private readonly rootPid: number;
+	private readonly readRootPid: () => number;
 	private readonly isRootAlive: () => boolean;
 	/** Best-effort signal to the root process itself; must not throw. */
 	private readonly signalRoot: (signal: NodeJS.Signals) => void;
@@ -79,11 +79,13 @@ class TreeKiller {
 	// No parameter properties: the daemon runs under node's strip-only TS
 	// mode, which rejects them.
 	constructor(
-		rootPid: number,
+		rootPid: number | (() => number),
 		isRootAlive: () => boolean,
 		signalRoot: (signal: NodeJS.Signals) => void,
 	) {
-		this.rootPid = rootPid;
+		// A function on Windows: ConPTY reports the shell's pid only once its
+		// data pipe connects, after spawn() returned.
+		this.readRootPid = typeof rootPid === "function" ? rootPid : () => rootPid;
 		this.isRootAlive = isRootAlive;
 		this.signalRoot = signalRoot;
 	}
@@ -93,7 +95,12 @@ class TreeKiller {
 	 * before the first kill, nothing else can rediscover them) and refreshed
 	 * by every volley from its own table. Async — session-open path.
 	 */
+	private get rootPid(): number {
+		return this.readRootPid();
+	}
+
 	async captureIdentity(): Promise<void> {
+		if (!(this.rootPid > 0)) return;
 		const { pgid, tty } = await getProcessGroupAndTty(this.rootPid);
 		if (tty !== null) this.ttyName = tty;
 		if (pgid !== null) this.knownPgids.add(pgid);
@@ -122,6 +129,9 @@ class TreeKiller {
 		signal: NodeJS.Signals,
 		table?: ProcessInfo[],
 	): { survivors: boolean } {
+		// Pid not known yet (ConPTY still connecting): never walk the tree from
+		// pid 0, the parent of Windows' system processes. signalRoot covers it.
+		if (!(this.rootPid > 0)) return { survivors: false };
 		const psTable = table ?? readProcessTable();
 		const rootRow = psTable.find((r) => r.pid === this.rootPid);
 		if (rootRow) {
@@ -238,7 +248,6 @@ export interface SpawnOptions {
 }
 
 class NodePtyAdapter implements Pty {
-	readonly pid: number;
 	meta: SessionMeta;
 	private term: nodePty.IPty;
 	private exited = false;
@@ -250,10 +259,9 @@ class NodePtyAdapter implements Pty {
 
 	constructor(term: nodePty.IPty, meta: SessionMeta) {
 		this.term = term;
-		this.pid = term.pid;
 		this.meta = meta;
 		this.killer = new TreeKiller(
-			this.pid,
+			() => this.pid,
 			() => !this.exited,
 			(sig) => {
 				try {
@@ -278,6 +286,11 @@ class NodePtyAdapter implements Pty {
 			this.dispose();
 			for (const cb of this.exitCallbacks) cb(this.exitInfo);
 		});
+	}
+
+	/** Live: on Windows node-pty fills it in once ConPTY connects. */
+	get pid(): number {
+		return this.term.pid;
 	}
 
 	dispose(_options?: DisposeOptions): void {

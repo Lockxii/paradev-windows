@@ -13,7 +13,9 @@ param(
 	[string]$Org,
 	[string]$ApiKey,
 	[string]$Repo = "Lockxii/paradev-windows",
-	[string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Paradev\cli")
+	[string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Paradev\cli"),
+	# CI : pas de connexion au compte, la tâche est enregistrée puis retirée sans être lancée.
+	[switch]$CiCheck
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -55,9 +57,13 @@ if (-not (($userPath -split ";") -contains $bin)) {
 }
 $env:Path = "$bin;$env:Path"
 
-if ($ApiKey) {
+if ($CiCheck) {
+	if (-not $Org) { throw "-CiCheck demande -Org" }
+} elseif ($ApiKey) {
+	# Stockée dans la config CLI : la tâche planifiée n'hérite pas des variables de cette session.
 	Step "Connexion avec la clé API"
-	$env:PARADEV_API_KEY = $ApiKey
+	& $exe auth login --api-key $ApiKey
+	if ($LASTEXITCODE -ne 0) { throw "Clé API refusée" }
 } else {
 	& $exe auth whoami --json 2>$null | Out-Null
 	if ($LASTEXITCODE -ne 0) {
@@ -72,20 +78,24 @@ if (-not $Org) {
 if (-not $Org) { throw "Organisation introuvable : passe -Org <organizationId>" }
 
 Step "Tâche planifiée « Paradev Host » (organisation $Org)"
-$argsLine = "start --org $Org"
-$action = New-ScheduledTaskAction -Execute $exe -Argument $argsLine -WorkingDirectory $env:USERPROFILE
+# conhost --headless : console invisible (Windows 10 1809+), pas de fenêtre au démarrage.
+$argsLine = "--headless `"$exe`" start --org $Org"
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\conhost.exe" -Argument $argsLine -WorkingDirectory $env:USERPROFILE
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
 	-StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
 	-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-# S4U : tourne sans fenêtre de console, sans stocker de mot de passe.
-$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
-if ($ApiKey) {
-	# La tâche n'hérite pas de la variable de session : la clé est stockée dans la config CLI par `auth login --api-key` si dispo.
-	& $exe auth login --api-key $ApiKey 2>$null | Out-Null
-}
+# Session interactive de l'utilisateur : pas de droits admin requis, pas de mot de passe stocké.
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName "Paradev Host" -Action $action -Trigger $trigger -Settings $settings `
 	-Principal $principal -Description "Paradev host natif (fork windows-natif)" -Force | Out-Null
+if ($CiCheck) {
+	$t = Get-ScheduledTask -TaskName "Paradev Host"
+	if ($t.Actions[0].Arguments -notmatch [regex]::Escape($exe)) { throw "Action de tâche inattendue : $($t.Actions[0].Arguments)" }
+	Unregister-ScheduledTask -TaskName "Paradev Host" -Confirm:$false
+	Write-Host "[install] CI OK : install, PATH et tâche planifiée vérifiés" -ForegroundColor Green
+	exit 0
+}
 Start-ScheduledTask -TaskName "Paradev Host"
 
 Step "Vérification"

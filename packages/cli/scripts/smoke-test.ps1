@@ -55,7 +55,7 @@ let tries = 0;
   c.on("error", () => { if (++tries > 60) fail("pipe never came up"); else setTimeout(connect, 250); });
   c.on("connect", () => {
     console.log("[smoke] pty-daemon pipe connect OK");
-    let buf = Buffer.alloc(0), out = "", opened = false;
+    let buf = Buffer.alloc(0), out = "", opened = { done: false };
     c.on("data", (d) => {
       buf = Buffer.concat([buf, d]);
       while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
@@ -65,16 +65,22 @@ let tries = 0;
         if (msg.type === "hello-ack") {
           c.write(frame({ type: "open", id: "s0", meta: { shell: "powershell.exe", argv: ["-NoLogo", "-NoProfile"], cols: 120, rows: 30 } }));
         } else if (msg.type === "open-ok") {
-          opened = true; console.log("[smoke] pty-daemon open OK pid=" + msg.pid);
+          console.log("[smoke] pty-daemon open OK");
           c.write(frame({ type: "subscribe", id: "s0", replay: true }));
           c.write(frame({ type: "input", id: "s0" }, "Write-Output ('PTY'+'_OK')\r\n"));
         } else if (msg.type === "output") {
           out += pl.toString();
-          if (out.includes("PTY_OK")) {
+          if (out.includes("PTY_OK") && !opened.done) {
+            opened.done = true;
             console.log("[smoke] pty-daemon terminal round-trip OK");
-            c.write(frame({ type: "close", id: "s0" }));
-            setTimeout(() => { daemon.kill(); process.exit(0); }, 300);
+            c.write(frame({ type: "list" }));
           }
+        } else if (msg.type === "list-reply") {
+          const s0 = (msg.sessions || []).find((x) => x.id === "s0");
+          if (!s0 || !(s0.pid > 0)) fail("no live pid for s0: " + JSON.stringify(msg));
+          console.log("[smoke] pty-daemon live ConPTY pid OK pid=" + s0.pid);
+          c.write(frame({ type: "close", id: "s0" }));
+          setTimeout(() => { daemon.kill(); process.exit(0); }, 300);
         } else if (msg.type === "error") { fail(JSON.stringify(msg)); }
       }
     });
