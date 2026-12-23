@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 
 const HOST_PROCESS_NAME = "superset-host";
 // The desktop app runs the same service as `.../host-service.js` under its Electron binary.
-const DESKTOP_HOST_SCRIPT = /(?:^|[\s/])host-service\.js(?=\s|$)/;
+// Windows command lines use `\` separators and quote the script path.
+const DESKTOP_HOST_SCRIPT = /(?:^|[\s/\\"])host-service\.js(?="?(?:\s|$))/;
 const PS_TIMEOUT_MS = 2_000;
 
 /**
@@ -13,12 +14,29 @@ const PS_TIMEOUT_MS = 2_000;
 export async function inspectProcessCommand(
 	pid: number,
 ): Promise<string | null> {
-	if (process.platform === "win32") return null;
+	if (process.platform === "win32") return inspectWindowsProcessCommand(pid);
 	return new Promise((resolve) => {
 		execFile(
 			"ps",
 			["-p", String(pid), "-o", "command="],
 			{ encoding: "utf8", timeout: PS_TIMEOUT_MS },
+			(error, stdout) => resolve(error ? null : stdout.trim() || null),
+		);
+	});
+}
+
+function inspectWindowsProcessCommand(pid: number): Promise<string | null> {
+	if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve(null);
+	return new Promise((resolve) => {
+		execFile(
+			"powershell.exe",
+			[
+				"-NoProfile",
+				"-NonInteractive",
+				"-Command",
+				`(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
+			],
+			{ encoding: "utf8", timeout: PS_TIMEOUT_MS * 3, windowsHide: true },
 			(error, stdout) => resolve(error ? null : stdout.trim() || null),
 		);
 	});

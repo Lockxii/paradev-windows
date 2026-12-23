@@ -35,6 +35,59 @@ setTimeout(() => { console.error("[smoke] conpty spawn timeout got=" + JSON.stri
 	if ($LASTEXITCODE -ne 0) { throw "native addon / ConPTY probe failed" }
 } finally { Pop-Location }
 
+Write-Host "[smoke] pty-daemon over named pipe"
+$ptyJs = @'
+const net = require("net"), { spawn } = require("child_process"), path = require("path");
+const pipe = "\\\\.\\pipe\\superset-ptyd-smoke-" + process.pid;
+const daemon = spawn(process.execPath, [path.join(process.argv[2], "lib", "pty-daemon.js"), "--socket=" + pipe],
+  { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, NODE_PATH: path.join(process.argv[2], "lib", "node_modules") } });
+const fail = (m) => { console.error("[smoke] pty-daemon FAIL: " + m); daemon.kill(); process.exit(1); };
+setTimeout(() => fail("timeout"), 30000);
+function frame(msg, payload) {
+  const j = Buffer.from(JSON.stringify(msg)); const pl = payload ? Buffer.from(payload) : Buffer.alloc(0);
+  const out = Buffer.alloc(8 + j.length + pl.length);
+  out.writeUInt32BE(4 + j.length + pl.length, 0); out.writeUInt32BE(j.length, 4); j.copy(out, 8); pl.copy(out, 8 + j.length);
+  return out;
+}
+let tries = 0;
+(function connect() {
+  const c = net.connect(pipe);
+  c.on("error", () => { if (++tries > 60) fail("pipe never came up"); else setTimeout(connect, 250); });
+  c.on("connect", () => {
+    console.log("[smoke] pty-daemon pipe connect OK");
+    let buf = Buffer.alloc(0), out = "", opened = false;
+    c.on("data", (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) {
+        const total = buf.readUInt32BE(0), jl = buf.readUInt32BE(4);
+        const msg = JSON.parse(buf.subarray(8, 8 + jl).toString()); const pl = buf.subarray(8 + jl, 4 + total);
+        buf = buf.subarray(4 + total);
+        if (msg.type === "hello-ack") {
+          c.write(frame({ type: "open", id: "s0", meta: { shell: "powershell.exe", argv: ["-NoLogo", "-NoProfile"], cols: 120, rows: 30 } }));
+        } else if (msg.type === "open-ok") {
+          opened = true; console.log("[smoke] pty-daemon open OK pid=" + msg.pid);
+          c.write(frame({ type: "subscribe", id: "s0", replay: true }));
+          c.write(frame({ type: "input", id: "s0" }, "Write-Output ('PTY'+'_OK')\r\n"));
+        } else if (msg.type === "output") {
+          out += pl.toString();
+          if (out.includes("PTY_OK")) {
+            console.log("[smoke] pty-daemon terminal round-trip OK");
+            c.write(frame({ type: "close", id: "s0" }));
+            setTimeout(() => { daemon.kill(); process.exit(0); }, 300);
+          }
+        } else if (msg.type === "error") { fail(JSON.stringify(msg)); }
+      }
+    });
+    c.write(frame({ type: "hello", protocols: [2] }));
+  });
+})();
+daemon.on("exit", (code) => fail("daemon exited " + code));
+'@
+$ptyJsPath = Join-Path $env:TEMP "smoke-ptyd.js"
+Set-Content -Path $ptyJsPath -Value $ptyJs -Encoding UTF8
+& "$Dist\lib\node.exe" $ptyJsPath $Dist
+if ($LASTEXITCODE -ne 0) { throw "pty-daemon named-pipe check failed" }
+
 Write-Host "[smoke] booting host service"
 $hs = Join-Path $env:TEMP ("hs-" + [guid]::NewGuid())
 New-Item -ItemType Directory $hs | Out-Null
