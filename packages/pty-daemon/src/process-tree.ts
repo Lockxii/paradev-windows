@@ -146,11 +146,61 @@ export function signalProcessTargets(
 }
 
 const PS_TABLE_ARGS = ["-axo", "pid=,ppid=,pgid=,tty=,stat="];
+
+/**
+ * Windows has no `ps`, no process groups and no controlling ttys. The table
+ * comes from CIM (pid + parent pid); each process is reported as its own group
+ * (pgid = pid) with no tty, so the ppid tree walk below keeps working and a
+ * "group" signal degrades to signalling that one pid.
+ */
+const IS_WINDOWS = process.platform === "win32";
+const WINDOWS_PS = "powershell.exe";
+const WINDOWS_PS_TABLE_ARGS = [
+	"-NoProfile",
+	"-NonInteractive",
+	"-Command",
+	"Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" }",
+];
+// Console plumbing ConPTY attaches to every shell; never a user command.
+const WINDOWS_CONSOLE_HOSTS = new Set(["conhost.exe", "openconsole.exe"]);
+
+export function parseWindowsProcessTable(stdout: string): ProcessInfo[] {
+	return stdout
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.flatMap((line) => {
+			const [pidText, ppidText] = line.split(/\s+/);
+			const pid = Number(pidText);
+			const ppid = Number(ppidText);
+			if (!isPositiveInteger(pid) || !Number.isInteger(ppid) || ppid < 0) {
+				return [];
+			}
+			return [{ pid, ppid, pgid: pid, tty: null }];
+		});
+}
+
+function windowsChildNames(stdout: string, parentPid: number): string[] {
+	return stdout
+		.split(/\r?\n/)
+		.map((line) => line.trim().split(/\s+/))
+		.filter((cols) => Number(cols[1]) === parentPid)
+		.map((cols) => (cols.slice(2).join(" ") || "").toLowerCase());
+}
 // Bound every ps: a hung ps (stale NFS mount, kernel proc stalls) must fail
 // the read, not wedge the kill chain or the daemon shutdown drain.
 const PS_TIMEOUT_MS = 5_000;
 
 export function readProcessTable(): ProcessInfo[] {
+	if (IS_WINDOWS) {
+		const win = spawnSync(WINDOWS_PS, WINDOWS_PS_TABLE_ARGS, {
+			encoding: "utf8",
+			timeout: PS_TIMEOUT_MS,
+			windowsHide: true,
+		});
+		if (win.error || win.status !== 0) return [];
+		return parseWindowsProcessTable(win.stdout);
+	}
 	const result = spawnSync("ps", PS_TABLE_ARGS, {
 		encoding: "utf8",
 		timeout: PS_TIMEOUT_MS,
@@ -166,6 +216,17 @@ export function readProcessTable(): ProcessInfo[] {
  */
 export function readProcessTableAsync(): Promise<ProcessInfo[] | null> {
 	return new Promise((resolve) => {
+		if (IS_WINDOWS) {
+			execFile(
+				WINDOWS_PS,
+				WINDOWS_PS_TABLE_ARGS,
+				{ encoding: "utf8", timeout: PS_TIMEOUT_MS, windowsHide: true },
+				(error, stdout) => {
+					resolve(error ? null : parseWindowsProcessTable(stdout));
+				},
+			);
+			return;
+		}
 		execFile(
 			"ps",
 			PS_TABLE_ARGS,
@@ -219,6 +280,7 @@ export function getProcessGroupAndTty(
 ): Promise<{ pgid: number | null; tty: string | null }> {
 	if (!isPositiveInteger(pid))
 		return Promise.resolve({ pgid: null, tty: null });
+	if (IS_WINDOWS) return Promise.resolve({ pgid: pid, tty: null });
 	return new Promise((resolve) => {
 		execFile(
 			"ps",
@@ -271,6 +333,26 @@ export function hasRunningForegroundProcess(
 	shellPid: number,
 ): Promise<boolean> {
 	if (!isPositiveInteger(shellPid)) return Promise.resolve(false);
+
+	if (IS_WINDOWS) {
+		// No foreground process group on Windows: a command is running when the
+		// shell has a live child other than the ConPTY console host.
+		return new Promise((resolve) => {
+			execFile(
+				WINDOWS_PS,
+				WINDOWS_PS_TABLE_ARGS,
+				{ encoding: "utf8", timeout: PS_TIMEOUT_MS, windowsHide: true },
+				(error, stdout) => {
+					if (error) return resolve(false);
+					resolve(
+						windowsChildNames(stdout, shellPid).some(
+							(name) => !WINDOWS_CONSOLE_HOSTS.has(name),
+						),
+					);
+				},
+			);
+		});
+	}
 
 	return new Promise((resolve) => {
 		execFile(
@@ -327,7 +409,8 @@ function signalTarget(
 	onSignalError: SignalProcessTreeAndGroupsOptions["onSignalError"],
 ): void {
 	try {
-		process.kill(target === "pgid" ? -id : id, signal);
+		// Windows has no process groups (and no negative-pid kill).
+		process.kill(target === "pgid" && !IS_WINDOWS ? -id : id, signal);
 	} catch (error) {
 		onSignalError?.({ target, id, signal, error });
 	}
