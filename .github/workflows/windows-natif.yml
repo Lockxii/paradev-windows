@@ -47,6 +47,11 @@ jobs:
         shell: bash
         run: bun install --frozen --ignore-scripts
 
+      - name: Tests du lancement d'agents sous Windows
+        shell: bash
+        working-directory: packages/host-service
+        run: bun test src/terminal/windows-launch.test.ts
+
       - name: Build distribution
         shell: bash
         working-directory: packages/cli

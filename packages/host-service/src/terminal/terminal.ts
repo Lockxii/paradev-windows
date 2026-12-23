@@ -14,6 +14,11 @@ import {
 	sanitizePromptForPty,
 } from "@superset/shared/agent-prompt-launch";
 import {
+	isPowerShellName,
+	parsePosixLaunch,
+	stageWindowsLaunch,
+} from "./windows-launch";
+import {
 	SUPERSET_RELAYED_HEADER,
 	SUPERSET_RELAYED_QUERY_PARAM,
 } from "@superset/shared/host-routing";
@@ -2701,6 +2706,25 @@ function queueInitialCommand(
 				effectiveCommand = fishStaged.commandText;
 				stagedPaths.push(fishStaged.promptPath);
 			}
+		}
+		// Windows PowerShell terminal: POSIX launch syntax doesn't parse there.
+		// Run agent launches through the staged Node launcher, and type once
+		// after the startup goes quiet — no echo check (ConPTY re-renders and
+		// PSReadLine colors the echo) and no Ctrl-U retype (not a kill-line key
+		// in PSReadLine's Windows mode).
+		if (isPowerShellName(session.launchShellName)) {
+			const launch = parsePosixLaunch(effectiveCommand);
+			const line = launch
+				? stageWindowsLaunch(session.terminalId, launch)
+				: null;
+			void typeInitialCommandUngated(
+				session,
+				line ?? effectiveCommand,
+				null,
+				dropStagedFiles,
+				isDefunct,
+			);
+			return;
 		}
 		// Even after the marker, the TTY is still in canonical mode (the marker
 		// fires from precmd, before the line editor takes over), so whatever we
