@@ -98,7 +98,30 @@ async function pollHealth(port: number, secret: string): Promise<boolean> {
 function resolveHostBinary(): string {
 	if (process.env.SUPERSET_HOST_BIN) return process.env.SUPERSET_HOST_BIN;
 	const cliBin = process.execPath;
+	if (process.platform === "win32") {
+		// <bundle>\bin\superset.exe → <bundle>\lib\node.exe (see hostLaunch).
+		return join(dirname(dirname(cliBin)), "lib", "node.exe");
+	}
 	return join(dirname(cliBin), "superset-host");
+}
+
+/**
+ * Windows cannot spawn the `superset-host.cmd` wrapper without a shell, so
+ * run what it runs: the bundled `node.exe` on `host-service.js`, with
+ * NODE_PATH pointing at the bundled modules.
+ */
+function hostLaunch(hostBin: string): {
+	args: string[];
+	env: Record<string, string>;
+} {
+	if (process.platform !== "win32" || process.env.SUPERSET_HOST_BIN) {
+		return { args: [], env: {} };
+	}
+	const libDir = dirname(hostBin);
+	return {
+		args: [join(libDir, "host-service.js")],
+		env: { NODE_PATH: join(libDir, "node_modules") },
+	};
 }
 
 function resolveMigrationsFolder(): string {
@@ -142,7 +165,9 @@ export async function spawnHostService(
 				MAX_HOST_LOG_BYTES,
 			)
 		: -1;
-	const child = spawnProcess(hostBin, [], {
+	const launch = hostLaunch(hostBin);
+	const child = spawnProcess(hostBin, launch.args, {
+		windowsHide: true,
 		stdio: options.daemon
 			? logFd === -1
 				? "ignore"
@@ -151,6 +176,7 @@ export async function spawnHostService(
 		detached: options.daemon,
 		env: {
 			...process.env,
+			...launch.env,
 			ORGANIZATION_ID: options.organizationId,
 			AUTH_TOKEN: options.sessionToken,
 			...(options.authConfigPath

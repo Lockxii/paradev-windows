@@ -39,13 +39,19 @@ import { writeHostWrapper } from "./host-wrapper";
 import { linkBinAliases } from "./link-bin-aliases";
 import { RUNTIME_PACKAGES } from "./runtime-packages";
 
-type Target = "darwin-arm64" | "darwin-x64" | "linux-x64" | "linux-arm64";
+type Target =
+	| "darwin-arm64"
+	| "darwin-x64"
+	| "linux-x64"
+	| "linux-arm64"
+	| "win32-x64";
 
 const VALID_TARGETS: Target[] = [
 	"darwin-arm64",
 	"darwin-x64",
 	"linux-x64",
 	"linux-arm64",
+	"win32-x64",
 ];
 const NODE_VERSION = "22.23.4";
 
@@ -61,6 +67,7 @@ const TARGET_NATIVE_PACKAGES: Record<Target, string[]> = {
 	"darwin-x64": ["@parcel/watcher-darwin-x64"],
 	"linux-x64": ["@parcel/watcher-linux-x64-glibc"],
 	"linux-arm64": ["@parcel/watcher-linux-arm64-glibc"],
+	"win32-x64": ["@parcel/watcher-win32-x64"],
 };
 
 /**
@@ -91,13 +98,23 @@ function targetParts(target: Target): { platform: string; arch: string } {
 	return { platform, arch };
 }
 
+function isWindowsTarget(target: Target): boolean {
+	return targetParts(target).platform === "win32";
+}
+
+/** nodejs.org names Windows builds `win-<arch>` and ships them as .zip. */
 function nodeArchiveName(target: Target): string {
 	const { platform, arch } = targetParts(target);
-	return `node-v${NODE_VERSION}-${platform}-${arch}`;
+	const nodePlatform = platform === "win32" ? "win" : platform;
+	return `node-v${NODE_VERSION}-${nodePlatform}-${arch}`;
+}
+
+function nodeArchiveExt(target: Target): string {
+	return isWindowsTarget(target) ? "zip" : "tar.gz";
 }
 
 function nodeDownloadUrl(target: Target): string {
-	return `https://nodejs.org/dist/v${NODE_VERSION}/${nodeArchiveName(target)}.tar.gz`;
+	return `https://nodejs.org/dist/v${NODE_VERSION}/${nodeArchiveName(target)}.${nodeArchiveExt(target)}`;
 }
 
 async function exec(cmd: string, args: string[], cwd?: string): Promise<void> {
@@ -151,7 +168,10 @@ async function downloadAndExtractNode(
 	if (!existsSync(cacheDir)) mkdirSync(cacheDir, { recursive: true });
 
 	const archiveName = nodeArchiveName(target);
-	const archivePath = join(cacheDir, `${archiveName}.tar.gz`);
+	const archivePath = join(
+		cacheDir,
+		`${archiveName}.${nodeArchiveExt(target)}`,
+	);
 	const extractedPath = join(cacheDir, archiveName);
 
 	if (!existsSync(archivePath)) {
@@ -161,11 +181,15 @@ async function downloadAndExtractNode(
 
 	if (!existsSync(extractedPath)) {
 		console.log(`[build-dist] extracting Node.js for ${target}`);
-		await exec("tar", ["-xzf", archivePath, "-C", cacheDir]);
+		// bsdtar (tar.exe on Windows, tar on macOS) also reads .zip.
+		await exec("tar", ["-xf", archivePath, "-C", cacheDir]);
 	}
 
-	const sourceBinary = join(extractedPath, "bin", "node");
-	const destBinary = join(destDir, "node");
+	// Windows archives put node.exe at the root, Unix ones under bin/.
+	const sourceBinary = isWindowsTarget(target)
+		? join(extractedPath, "node.exe")
+		: join(extractedPath, "bin", "node");
+	const destBinary = join(destDir, isWindowsTarget(target) ? "node.exe" : "node");
 	cpSync(sourceBinary, destBinary);
 	chmodSync(destBinary, 0o755);
 	return destBinary;
@@ -366,7 +390,9 @@ async function fixNativeBinariesForNode(
 
 	const { platform } = targetParts(target);
 	const nodePtyBuild = join(destModules, "node-pty", "build");
-	if (platform === "darwin" && existsSync(nodePtyBuild)) {
+	// Windows: node-pty ships win32 prebuilds (pty.node + conpty), so fall
+	// back to them exactly like macOS.
+	if ((platform === "darwin" || platform === "win32") && existsSync(nodePtyBuild)) {
 		console.log(
 			"[build-dist] removing node-pty build/ so bindings falls back to prebuilds/",
 		);
@@ -435,8 +461,9 @@ async function main(): Promise<void> {
 	console.log(`[build-dist] staging: ${stagingRoot}`);
 
 	console.log("[build-dist] building CLI binary");
-	await buildCli(target, join(stagingRoot, "bin", "superset"));
-	linkBinAliases(join(stagingRoot, "bin"));
+	const exe = isWindowsTarget(target) ? ".exe" : "";
+	await buildCli(target, join(stagingRoot, "bin", `superset${exe}`));
+	linkBinAliases(join(stagingRoot, "bin"), isWindowsTarget(target));
 
 	console.log("[build-dist] building host-service bundle");
 	const hostServiceBundle = await buildHostService();
@@ -497,7 +524,7 @@ async function main(): Promise<void> {
 	);
 
 	console.log("[build-dist] writing host wrapper");
-	writeHostWrapper(join(stagingRoot, "bin"));
+	writeHostWrapper(join(stagingRoot, "bin"), isWindowsTarget(target));
 
 	const tarball = join(cliDir, "dist", `superset-${target}.tar.gz`);
 	console.log(`[build-dist] creating ${tarball}`);
