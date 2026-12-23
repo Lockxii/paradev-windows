@@ -30,22 +30,47 @@ if (-not $Archive) {
 }
 $Archive = (Resolve-Path $Archive).Path
 
-# Arrêter un host déjà installé avant de remplacer ses fichiers.
+# Extraire d'abord à côté : l'ancienne installation reste en place (et le host
+# en ligne) pendant l'extraction, qui est longue sous Windows Defender.
+$staging = "$InstallDir.new"
+$backup = "$InstallDir.old"
+Step "Extraction de la nouvelle version"
+if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
+New-Item -ItemType Directory -Force $staging | Out-Null
+tar -xzf $Archive -C $staging
+if ($LASTEXITCODE -ne 0) { throw "Extraction impossible : $Archive" }
+& (Join-Path $staging "bin\superset.exe") --version
+if ($LASTEXITCODE -ne 0) { throw "La nouvelle version ne démarre pas" }
+
 $task = Get-ScheduledTask -TaskName "Paradev Host" -ErrorAction SilentlyContinue
-if ($task) {
-	Step "Arrêt du host en cours"
-	Stop-ScheduledTask -TaskName "Paradev Host" -ErrorAction SilentlyContinue
-	Get-Process node, superset -ErrorAction SilentlyContinue |
-		Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir, [StringComparison]::OrdinalIgnoreCase) } |
-		Stop-Process -Force -ErrorAction SilentlyContinue
-	Start-Sleep -Seconds 1
+function Stop-InstalledHost {
+	if ($task) { Stop-ScheduledTask -TaskName "Paradev Host" -ErrorAction SilentlyContinue }
+	for ($i = 0; $i -lt 20; $i++) {
+		$procs = Get-Process -ErrorAction SilentlyContinue |
+			Where-Object { $_.Path -and $_.Path.StartsWith("$InstallDir\", [StringComparison]::OrdinalIgnoreCase) }
+		if (-not $procs) { return }
+		$procs | Stop-Process -Force -ErrorAction SilentlyContinue
+		Start-Sleep -Milliseconds 500
+	}
 }
 
-Step "Installation dans $InstallDir"
-if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
-New-Item -ItemType Directory -Force $InstallDir | Out-Null
-tar -xzf $Archive -C $InstallDir
-if ($LASTEXITCODE -ne 0) { throw "Extraction impossible : $Archive" }
+Step "Remplacement de l'installation"
+if (Test-Path $InstallDir) {
+	Stop-InstalledHost
+	if (Test-Path $backup) { Remove-Item -Recurse -Force $backup -ErrorAction SilentlyContinue }
+	$moved = $false
+	for ($i = 0; $i -lt 20 -and -not $moved; $i++) {
+		try { Rename-Item $InstallDir (Split-Path $backup -Leaf) -ErrorAction Stop; $moved = $true }
+		catch { Start-Sleep -Milliseconds 500; Stop-InstalledHost }
+	}
+	if (-not $moved) {
+		# Fichier verrouillé : on relance l'ancienne version plutôt que de tout casser.
+		if ($task) { Start-ScheduledTask -TaskName "Paradev Host" }
+		throw "Impossible de remplacer $InstallDir (fichier verrouillé). Ancienne version relancée."
+	}
+}
+Rename-Item $staging (Split-Path $InstallDir -Leaf)
+if (Test-Path $backup) { Remove-Item -Recurse -Force $backup -ErrorAction SilentlyContinue }
 $bin = Join-Path $InstallDir "bin"
 $exe = Join-Path $bin "superset.exe"
 & $exe --version
