@@ -2,6 +2,7 @@ import { resolveAgentLaunchPresetId } from "@superset/shared/agent-models";
 import { asc, eq } from "drizzle-orm";
 import type { HostDb } from "../db";
 import { hostAgentConfigs } from "../db/schema";
+import { seedDefaultsIfEmpty } from "../trpc/router/settings/agent-configs";
 import { resolveDefaultAccountEnv } from "../trpc/router/usage/default-account";
 
 export interface ResolvedHostAgentConfig {
@@ -89,6 +90,21 @@ export function resolveHostAgentConfig(
 		.orderBy(asc(hostAgentConfigs.displayOrder))
 		.get();
 	if (byPreset) return rowToConfig(byPreset);
+
+	// A fresh host seeds its default agents only when a client first lists
+	// them, so a CLI/automation launch on a brand-new host (`ws create --agent
+	// codex`) found nothing. Seed on demand, then retry once.
+	const anyRow = db.select().from(hostAgentConfigs).limit(1).get();
+	if (!anyRow) {
+		seedDefaultsIfEmpty(db);
+		const seeded = db
+			.select()
+			.from(hostAgentConfigs)
+			.where(eq(hostAgentConfigs.presetId, agent))
+			.orderBy(asc(hostAgentConfigs.displayOrder))
+			.get();
+		if (seeded) return rowToConfig(seeded);
+	}
 
 	return null;
 }
